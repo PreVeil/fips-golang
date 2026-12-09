@@ -6,22 +6,18 @@ import (
 	"strconv"
 )
 
-// DA-9799: OpenSSL 3.1.2's FIPS DRBG can wedge permanently (every caller stuck in
-// CRYPTO_THREAD_write_lock under ossl_prov_drbg_generate / get_parent_reseed_count)
-// when libfips-crypto is called from many OS threads at once; 64 concurrent signers
-// were enough to wedge it. cgo runs each call on whichever OS thread the goroutine
-// happens to be on, so a busy process calls libfips from hundreds of threads, and
-// each of those threads also gets its own OpenSSL per-thread DRBG.
+// Go treats every cgo call like a blocking system call: a goroutine inside C
+// keeps its OS thread, and the runtime starts new threads for other goroutines
+// without limit. Under concurrency that means far more CPU-bound threads in
+// libfips-crypto than there are CPUs. That's bad for performance, and with
+// libfips's OpenSSL 3.1.2 FIPS provider it also wedged the process permanently
+// on the DRBG write lock (DA-9799; see the PR for the stress results).
 //
-// Every libfips call therefore runs on a small fixed set of dedicated OS threads
-// (default 4). That bounds concurrent use of the DRBG locks and keeps the number
-// of threads that ever touch OpenSSL constant. In stress tests against the
-// shipped libfips, 1, 2, 4 and 8 threads never wedged (unbounded callers wedged
-// 10 of 10 runs, at as few as 64 concurrent signers). 4 threads gave about 6.3k
-// HybridSign/s, roughly 160x the busiest 5 seconds observed in the field.
-//
-// FIPS_GOLANG_NATIVE_THREADS overrides the number of threads (1-8, the range that
-// was tested). Other values fall back to the default. It's read once, at first use.
+// Every libfips call therefore runs on a small fixed set of dedicated OS
+// threads (default 4, at most 8 via FIPS_GOLANG_NATIVE_THREADS), so the
+// number of threads inside C is bounded and doesn't grow with load.
+// FIPS_GOLANG_NATIVE_THREADS is read once, at first use; values outside 1-8
+// fall back to the default.
 
 const (
 	nativeThreadsEnv     = "FIPS_GOLANG_NATIVE_THREADS"
