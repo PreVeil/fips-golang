@@ -4,6 +4,7 @@ import (
 	"os"
 	"runtime"
 	"strconv"
+	"sync"
 )
 
 // Go treats every cgo call like a blocking system call: a goroutine inside C
@@ -16,8 +17,10 @@ import (
 // Every libfips call therefore runs on a small fixed set of dedicated OS
 // threads (default 4, at most 8 via FIPS_GOLANG_NATIVE_THREADS), so the
 // number of threads inside C is bounded and doesn't grow with load.
-// FIPS_GOLANG_NATIVE_THREADS is read once, at first use; values outside 1-8
-// fall back to the default.
+// The pool starts on the first libfips call, not at package initialization, so
+// FIPS_GOLANG_NATIVE_THREADS can be set by the importing program before then,
+// and programs that never call libfips start no threads. It's read once;
+// values outside 1-8 fall back to the default.
 
 const (
 	nativeThreadsEnv     = "FIPS_GOLANG_NATIVE_THREADS"
@@ -30,7 +33,10 @@ type nativeJob struct {
 	done chan any // receives the recovered panic value, or nil
 }
 
-var nativeJobs = startNativeThreads(nativeThreadCount())
+// nativeJobs returns the shared pool, starting it on first use.
+var nativeJobs = sync.OnceValue(func() chan nativeJob {
+	return startNativeThreads(nativeThreadCount())
+})
 
 func nativeThreadCount() int {
 	n := defaultNativeThreads
@@ -69,7 +75,7 @@ func runNativeJob(fn func()) (recovered any) {
 // re-raised in the caller.
 func runNative(fn func()) {
 	done := make(chan any, 1)
-	nativeJobs <- nativeJob{fn: fn, done: done}
+	nativeJobs() <- nativeJob{fn: fn, done: done}
 	if p := <-done; p != nil {
 		panic(p)
 	}

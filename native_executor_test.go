@@ -5,6 +5,8 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,7 +46,7 @@ func TestSingleThreadPoolSerializesCallers(t *testing.T) {
 
 // The package pool never runs more calls at once than its configured size.
 func TestPackagePoolBoundsConcurrency(t *testing.T) {
-	got := maxConcurrent(t, nativeJobs, 64, 50)
+	got := maxConcurrent(t, nativeJobs(), 64, 50)
 	require.LessOrEqual(t, got, int32(nativeThreadCount()))
 	require.GreaterOrEqual(t, got, int32(1))
 }
@@ -227,4 +229,23 @@ func TestHybridSignRejectsWrongKeyLength(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
+}
+
+const poolEnvChildEnv = "FIPS_GOLANG_POOL_ENV_CHILD"
+
+// The pool size comes from FIPS_GOLANG_NATIVE_THREADS as it is at the first
+// libfips call, so a program can set it during startup (after package
+// initialization). Checked in a fresh process: earlier tests in this one have
+// already started the pool.
+func TestPoolUsesEnvSetBeforeFirstCall(t *testing.T) {
+	if os.Getenv(poolEnvChildEnv) == "1" {
+		// Set after package initialization, before the first call.
+		require.NoError(t, os.Setenv(nativeThreadsEnv, "1"))
+		require.Equal(t, int32(1), maxConcurrent(t, nativeJobs(), 64, 50))
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestPoolUsesEnvSetBeforeFirstCall$", "-test.count=1")
+	cmd.Env = append(os.Environ(), poolEnvChildEnv+"=1", nativeThreadsEnv+"=")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "child process failed:\n%s", out)
 }
