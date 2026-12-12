@@ -45,7 +45,7 @@ jobs:
         rm -rf $FIPS_DIR && mkdir -p $FIPS_DIR/fips-crypto
         aws s3 cp --no-sign-request s3://pv-bin-storage/ci/fipscrypto_build_$FIPS_S3_BIN/$FIPS_COMMIT_ID/$FIPS_ARCHIVE $FIPS_DIR/$FIPS_ARCHIVE
         if [ "$FIPS_ARCHIVE" = fips-crypto.zip ]; then
-          (cd $FIPS_DIR && unzip -o -j $FIPS_ARCHIVE)
+          7z e -y "$FIPS_DIR/$FIPS_ARCHIVE" -o"$FIPS_DIR"
         else
           tar -xzf $FIPS_DIR/$FIPS_ARCHIVE -C $FIPS_DIR --strip-components=1
         fi
