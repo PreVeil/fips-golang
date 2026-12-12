@@ -94,7 +94,7 @@ func initAesEncrypt(key []byte, inputIv []byte) (C.AES_REF, []byte, error) {
 
 // Takes in AES_KEY_LENGTH size key,
 // returns (ciphertet, tag, iv)
-func AesEncrypt(key []byte, plaintext []byte, inputIv []byte) ([]byte, []byte, []byte, error) {
+func aesEncryptNative(key []byte, plaintext []byte, inputIv []byte) ([]byte, []byte, []byte, error) {
 	plaintextPtr := newUnsignedArr(plaintext)
 	defer plaintextPtr.Free()
 
@@ -139,7 +139,7 @@ func AesEncrypt(key []byte, plaintext []byte, inputIv []byte) ([]byte, []byte, [
 	return ciphertext, tagPtr.Bytes(), iv, nil
 }
 
-func AesDecryptWithBuffer(key, ciphertext, tag, iv []byte, buf *[]byte) error {
+func aesDecryptWithBufferNative(key, ciphertext, tag, iv []byte, buf *[]byte) error {
 	keyPtr := newUnsignedArr(key)
 	defer keyPtr.Free()
 
@@ -181,7 +181,7 @@ func AesDecryptWithBuffer(key, ciphertext, tag, iv []byte, buf *[]byte) error {
 	return nil
 }
 
-func AesDecrypt(key []byte, ciphertext []byte, tag []byte, iv []byte) ([]byte, error) {
+func aesDecryptNative(key []byte, ciphertext []byte, tag []byte, iv []byte) ([]byte, error) {
 	keyPtr := newUnsignedArr(key)
 	defer keyPtr.Free()
 
@@ -284,7 +284,7 @@ const (
 )
 
 // key, public
-func GenerateEcKey(ktype keyType, usage keyUsage) ([]byte, []byte, error) {
+func generateEcKeyNative(ktype keyType, usage keyUsage) ([]byte, []byte, error) {
 	keyPtr := newUnsignedArr(make([]byte, ecPrivateKeyLength))
 	defer keyPtr.Free()
 
@@ -320,7 +320,7 @@ func GenerateEcKey(ktype keyType, usage keyUsage) ([]byte, []byte, error) {
 }
 
 // takes in ec key, returns `public key []byte`
-func EcKeyToPublic(key []byte, ktype keyType, usage keyUsage) ([]byte, error) {
+func ecKeyToPublicNative(key []byte, ktype keyType, usage keyUsage) ([]byte, error) {
 	keyPtr := newUnsignedArr(key)
 	defer keyPtr.Free()
 
@@ -350,7 +350,7 @@ func EcKeyToPublic(key []byte, ktype keyType, usage keyUsage) ([]byte, error) {
 }
 
 // takes in 2 keys, double seals and returns ciphertext
-func HybridSeal(curve25519Pub []byte, nistp256Pub []byte, plaintext []byte, useFipsDerivation bool) ([]byte, error) {
+func hybridSealNative(curve25519Pub []byte, nistp256Pub []byte, plaintext []byte, useFipsDerivation bool) ([]byte, error) {
 	curve25519PubPtr := newUnsignedArr(curve25519Pub)
 	defer curve25519PubPtr.Free()
 
@@ -439,7 +439,7 @@ func validateHybridDecryptInput(curve25519Key, nistp256Key, ciphertext []byte, u
 	return nil
 }
 
-func HybridUnseal(curve25519Key []byte, nistp256Key []byte, ciphertext []byte, useFipsDerivation bool) ([]byte, error) {
+func hybridUnsealNative(curve25519Key []byte, nistp256Key []byte, ciphertext []byte, useFipsDerivation bool) ([]byte, error) {
 	curve25519KeyPtr := newUnsignedArr(curve25519Key)
 	defer curve25519KeyPtr.Free()
 	curve25519KeyRef := C.ec_key_from_binary(
@@ -495,7 +495,7 @@ func HybridUnseal(curve25519Key []byte, nistp256Key []byte, ciphertext []byte, u
 
 // HybridDeriveDecryptionKey computes the derived AES key needed to decrypt ciphertext, but doesn't fully decrypt it.
 // It takes the same keys and ciphertext as HybridUnseal.
-func HybridDeriveDecryptionKey(curve25519Key []byte, nistp256Key []byte, ciphertext []byte, useFipsDerivation bool) ([]byte, error) {
+func hybridDeriveDecryptionKeyNative(curve25519Key []byte, nistp256Key []byte, ciphertext []byte, useFipsDerivation bool) ([]byte, error) {
 	if err := validateHybridDecryptInput(curve25519Key, nistp256Key, ciphertext, useFipsDerivation); err != nil {
 		return nil, fmt.Errorf("HybridDeriveDecryptionKey: %w", err)
 	}
@@ -553,7 +553,12 @@ func HybridDeriveDecryptionKey(curve25519Key []byte, nistp256Key []byte, ciphert
 	return aesKeyPtr.Bytes(), nil
 }
 
-func HybridSign(curve25519_key, nistp256_key, message []byte) ([]byte, error) {
+func hybridSignNative(curve25519_key, nistp256_key, message []byte) ([]byte, error) {
+	// C reads exactly ecPrivateKeyLength bytes from each key; a shorter slice would
+	// be read past its end.
+	if len(curve25519_key) != ecPrivateKeyLength || len(nistp256_key) != ecPrivateKeyLength {
+		return nil, fmt.Errorf("HybridSign: private keys must be %d bytes, got %d and %d", ecPrivateKeyLength, len(curve25519_key), len(nistp256_key))
+	}
 	curve25519KeyPtr := newUnsignedArr(curve25519_key)
 	defer curve25519KeyPtr.Free()
 	curve25519_key_ref := C.ec_key_from_binary(
@@ -561,6 +566,10 @@ func HybridSign(curve25519_key, nistp256_key, message []byte) ([]byte, error) {
 		C.CURVE_25519, C.SIGNATURE_USAGE,
 		C.bool(true),
 	)
+	if curve25519_key_ref == nil {
+		return nil, fmt.Errorf("HybridSign: failed to import X25519 private key: %s", C.GoString(C.fips_crypto_last_error()))
+	}
+	defer C.ec_key_free(curve25519_key_ref)
 
 	nistp256KeyPtr := newUnsignedArr(nistp256_key)
 	defer nistp256KeyPtr.Free()
@@ -569,6 +578,10 @@ func HybridSign(curve25519_key, nistp256_key, message []byte) ([]byte, error) {
 		C.NIST_P256, C.SIGNATURE_USAGE,
 		C.bool(true),
 	)
+	if nistp256_key_ref == nil {
+		return nil, fmt.Errorf("HybridSign: failed to import P-256 private key: %s", C.GoString(C.fips_crypto_last_error()))
+	}
+	defer C.ec_key_free(nistp256_key_ref)
 
 	signaturePtr := newUnsignedArr(make([]byte, hybridSignatureLength))
 	defer signaturePtr.Free()
@@ -589,7 +602,7 @@ func HybridSign(curve25519_key, nistp256_key, message []byte) ([]byte, error) {
 	return signaturePtr.Bytes(), nil
 }
 
-func HybridVerify(curve25519_pub, nistp256_pub, signature, message []byte) (bool, error) {
+func hybridVerifyNative(curve25519_pub, nistp256_pub, signature, message []byte) (bool, error) {
 	curve25519_pubPtr := newUnsignedArr(curve25519_pub)
 	defer curve25519_pubPtr.Free()
 
@@ -624,7 +637,7 @@ func HybridVerify(curve25519_pub, nistp256_pub, signature, message []byte) (bool
 	return status == 1, nil
 }
 
-func HybridBoxEncrypt(curve25519Private, curve25519Public, nistP256Private, nistP256Public, plaintext []byte, useFipsDerivation bool) ([]byte, error) {
+func hybridBoxEncryptNative(curve25519Private, curve25519Public, nistP256Private, nistP256Public, plaintext []byte, useFipsDerivation bool) ([]byte, error) {
 	// get all references..
 	curve25519PrivatePtr := newUnsignedArr(curve25519Private)
 	defer curve25519PrivatePtr.Free()
@@ -699,7 +712,7 @@ func HybridBoxEncrypt(curve25519Private, curve25519Public, nistP256Private, nist
 	return C.GoBytes(unsafe.Pointer(outbuf), outlen), nil
 }
 
-func HybridBoxDecrypt(curve25519Private, curve25519Public, nistP256Private, nistP256Public, ciphertext []byte, useFipsDerivation bool) ([]byte, error) {
+func hybridBoxDecryptNative(curve25519Private, curve25519Public, nistP256Private, nistP256Public, ciphertext []byte, useFipsDerivation bool) ([]byte, error) {
 	// get all references..
 	curve25519PrivatePtr := newUnsignedArr(curve25519Private)
 	defer curve25519PrivatePtr.Free()
